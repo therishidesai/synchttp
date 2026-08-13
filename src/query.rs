@@ -7,7 +7,16 @@ use crate::Request;
 pub fn query_pairs<'a>(
     request: &'a Request,
 ) -> impl Iterator<Item = (Cow<'a, str>, Cow<'a, str>)> + 'a {
-    form_urlencoded::parse(request.uri().query().unwrap_or("").as_bytes())
+    request
+        .uri()
+        .query()
+        .unwrap_or("")
+        .split('&')
+        .filter(|segment| !segment.is_empty())
+        .map(|segment| match segment.split_once('=') {
+            Some((name, value)) => (decode(name), decode(value)),
+            None => (decode(segment), Cow::Borrowed("")),
+        })
 }
 
 /// Returns the percent-decoded value of the first query parameter named `name`,
@@ -16,6 +25,68 @@ pub fn query_param<'a>(request: &'a Request, name: &str) -> Option<Cow<'a, str>>
     query_pairs(request)
         .find(|(key, _)| key == name)
         .map(|(_, value)| value)
+}
+
+/// Decodes one `name` or `value` segment: `%XX` escapes become the byte they
+/// name and `+` becomes a space.
+///
+/// A `%` not followed by two hex digits is passed through as a literal `%`
+/// rather than reported as an error, which is what clients expect from the
+/// malformed escapes that turn up in real query strings. Decoded bytes that do
+/// not form valid UTF-8 are replaced with U+FFFD for the same reason: a query
+/// string is attacker-controlled, and one bad byte should not fail the request.
+///
+/// Nothing is allocated for a segment with no `%` and no `+`.
+fn decode(input: &str) -> Cow<'_, str> {
+    if !input.bytes().any(|byte| byte == b'%' || byte == b'+') {
+        return Cow::Borrowed(input);
+    }
+
+    let bytes = input.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+
+    while index < bytes.len() {
+        match bytes[index] {
+            b'+' => {
+                decoded.push(b' ');
+                index += 1;
+            }
+            b'%' => match (
+                hex_digit(bytes.get(index + 1)),
+                hex_digit(bytes.get(index + 2)),
+            ) {
+                (Some(high), Some(low)) => {
+                    decoded.push(high << 4 | low);
+                    index += 3;
+                }
+                _ => {
+                    decoded.push(b'%');
+                    index += 1;
+                }
+            },
+            byte => {
+                decoded.push(byte);
+                index += 1;
+            }
+        }
+    }
+
+    // Taking `decoded` by value keeps the valid-UTF-8 case to a single
+    // allocation; only the lossy path has to build a second string.
+    Cow::Owned(match String::from_utf8(decoded) {
+        Ok(text) => text,
+        Err(error) => String::from_utf8_lossy(error.as_bytes()).into_owned(),
+    })
+}
+
+fn hex_digit(byte: Option<&u8>) -> Option<u8> {
+    match byte? {
+        digit @ b'0'..=b'9' => Some(digit - b'0'),
+        letter @ b'a'..=b'f' => Some(letter - b'a' + 10),
+        letter @ b'A'..=b'F' => Some(letter - b'A' + 10),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -48,8 +119,12 @@ mod tests {
                 &[("since", "2026-02-05T12:34:56Z")],
             ),
             ("/search?sort%5Fby=name", &[("sort_by", "name")]),
-            // `+` is a space.
+            // Hex digits are case-insensitive, and a multi-byte character
+            // arrives as one escape per byte.
+            ("/search?q=%E2%9c%93", &[("q", "✓")]),
+            // `+` is a space, in names as well as values.
             ("/search?q=a+b", &[("q", "a b")]),
+            ("/search?a+b=c+d", &[("a b", "c d")]),
             // Present-but-empty, and no `=` at all.
             ("/search?q=", &[("q", "")]),
             ("/search?verbose", &[("verbose", "")]),
@@ -60,8 +135,10 @@ mod tests {
             ("/search?q=%2", &[("q", "%2")]),
             ("/search?q=%zz", &[("q", "%zz")]),
             ("/search?q=100%25x", &[("q", "100%x")]),
-            // Bytes that are not valid UTF-8 once decoded are replaced.
+            // Bytes that are not valid UTF-8 once decoded are replaced, and the
+            // valid bytes around them survive.
             ("/search?q=%FF", &[("q", "\u{fffd}")]),
+            ("/search?q=a%FFb", &[("q", "a\u{fffd}b")]),
         ];
 
         for (uri, expected) in cases {

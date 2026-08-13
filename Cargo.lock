@@ -721,7 +721,6 @@ dependencies = [
 name = "synchttp"
 version = "0.2.0"
 dependencies = [
- "form_urlencoded",
  "http",
  "httparse",
  "mio",
