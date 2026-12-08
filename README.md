@@ -18,7 +18,7 @@ Or add it manually to `Cargo.toml`:
 
 ```toml
 [dependencies]
-synchttp = "0.1.0"
+synchttp = "0.3.0"
 ```
 
 ## Features
@@ -30,6 +30,8 @@ synchttp = "0.1.0"
 - `Transfer-Encoding: chunked` request bodies
 - Keep-alive and pipelining support
 - Exact-path routing with `404` and `405` handling
+- Connection-scoped error handling: one client's I/O error never stops the server
+- Percent-decoding query string accessors (`query_param`, `query_pairs`)
 - Property tests and live integration tests
 
 ## Example
