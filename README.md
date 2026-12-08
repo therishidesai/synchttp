@@ -18,7 +18,7 @@ Or add it manually to `Cargo.toml`:
 
 ```toml
 [dependencies]
-synchttp = "0.1.0"
+synchttp = "0.3.0"
 ```
 
 ## Features
